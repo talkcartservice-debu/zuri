@@ -10,12 +10,15 @@ import {
   Image,
   Modal,
   Switch,
-  FlatList
+  FlatList,
+  ActivityIndicator
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import api from '../utils/api';
 import { AuthContext } from '../AuthContext';
-import { MaterialIcons, FontAwesome, Ionicons } from '@expo/vector-icons';
+import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
+import FontAwesome from 'react-native-vector-icons/FontAwesome';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 
 const ProfileScreen = ({ navigation }) => {
   const [profile, setProfile] = useState({
@@ -55,12 +58,41 @@ const ProfileScreen = ({ navigation }) => {
     matches: 0,
     lastActive: null
   });
-  const { token } = useContext(AuthContext);
+  const { token, userId, logout, isPremium } = useContext(AuthContext);
 
   useEffect(() => {
-    fetchProfile();
+    if (token) {
+      fetchProfile();
+    }
     requestCameraPermissions();
-  }, []);
+  }, [token]);
+
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Delete Account',
+      'Are you absolutely sure? This will permanently delete all your data, matches, and messages. This action cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Delete', 
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              if (!userId) {
+                Alert.alert('Error', 'User ID not found. Please log in again.');
+                return;
+              }
+              await api.delete(`/account/${userId}`);
+              logout();
+            } catch (error) {
+              console.error('Delete account error:', error);
+              Alert.alert('Error', 'Failed to delete account. Please try again.');
+            }
+          }
+        }
+      ]
+    );
+  };
 
   const requestCameraPermissions = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -238,14 +270,25 @@ const ProfileScreen = ({ navigation }) => {
     };
   };
 
+  const fetchProfileStats = async (userId) => {
+    try {
+      const response = await api.get(`/profile-stats/${userId}`);
+      setProfileStats(response.data);
+    } catch (error) {
+      console.error('Error fetching profile stats:', error);
+    }
+  };
+
   const fetchProfile = async () => {
     try {
       console.log('Fetching profile...');
       
-      // Extract user ID from token (simple implementation)
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const userId = payload.userId;
-      
+      if (!userId) {
+        console.log('[ProfileScreen] No userId found, skipping fetch');
+        setLoading(false);
+        return;
+      }
+
       console.log('Fetching profile for user:', userId);
       
       const response = await api.get(`/user-info?userId=${userId}`);
@@ -262,8 +305,7 @@ const ProfileScreen = ({ navigation }) => {
         distancePreference: userData.distancePreference || 50
       });
       
-      // Set mock stats
-      setProfileStats(getMockProfileStats());
+      await fetchProfileStats(userId);
       setLoading(false);
     } catch (error) {
       console.error('Error fetching profile:', {
@@ -288,13 +330,19 @@ const ProfileScreen = ({ navigation }) => {
     try {
       console.log('Saving profile:', profile);
       
-      // Extract user ID from token (simple implementation)
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const userId = payload.userId;
+      if (!userId) {
+        Alert.alert('Error', 'Authentication failed. Please log in again.');
+        return;
+      }
       
       console.log('Updating profile for user:', userId);
       
-      const response = await api.put(`/update-profile/${userId}`, profile);
+      const updatedProfile = {
+        ...profile,
+        verified: isPremium ? true : profile.verified
+      };
+      
+      const response = await api.put(`/update-profile/${userId}`, updatedProfile);
       console.log('Profile update response:', response.data);
       
       // Update local state with server response to ensure consistency
@@ -337,17 +385,37 @@ const ProfileScreen = ({ navigation }) => {
 
   if (loading) {
     return (
-      <View style={styles.container}>
-        <Text>Loading profile...</Text>
+      <View style={[styles.container, styles.center]}>
+        <ActivityIndicator size="large" color="#ff6b9d" />
+        <Text style={styles.loadingText}>Loading profile...</Text>
       </View>
     );
   }
 
   return (
-    <ScrollView style={styles.container}>
-      {/* Header with Profile Stats */}
+    <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
+      {/* Profile Header Section */}
       <View style={styles.headerSection}>
-        <Text style={styles.header}>My Profile</Text>
+        <View style={styles.avatarContainer}>
+          <Image 
+            source={{ uri: profile.imageUrls[0] || 'https://picsum.photos/400/400' }} 
+            style={styles.mainAvatar}
+            resizeMode="cover"
+          />
+          {profile.verified && (
+            <View style={styles.verifiedBadge}>
+              <MaterialIcons name="verified" size={20} color="#00B2FF" />
+            </View>
+          )}
+        </View>
+        <View style={styles.nameRow}>
+          <Text style={styles.userName}>{profile.firstName} {profile.lastName}</Text>
+          {profile.verified && (
+            <MaterialIcons name="verified" size={22} color="#00B2FF" style={styles.nameVerifiedIcon} />
+          )}
+        </View>
+        <Text style={styles.userLocation}>{profile.location || 'Location not set'}</Text>
+        
         <View style={styles.profileStatsCard}>
           <View style={styles.statItem}>
             <Text style={styles.statNumber}>{profileStats.views}</Text>
@@ -400,8 +468,9 @@ const ProfileScreen = ({ navigation }) => {
               <Image 
                 source={{ uri: imageUrl }} 
                 style={styles.profileImage}
-                onLoad={() => console.log(`Image ${index} loaded successfully`)}
-                onError={(error) => console.log(`Image ${index} failed to load:`, error.nativeEvent.error)}
+                resizeMode="cover"
+                onLoad={() => console.log(`Image ${index} loaded successfully: ${imageUrl}`)}
+                onError={(error) => console.error(`Image ${index} failed to load:`, error.nativeEvent.error)}
               />
               <TouchableOpacity 
                 style={styles.removeImageButton} 
@@ -415,6 +484,7 @@ const ProfileScreen = ({ navigation }) => {
           {uploading && (
             <View style={[styles.imageWrapper, styles.loadingImageWrapper]}>
               <View style={styles.loadingIndicator}>
+                <ActivityIndicator size="small" color="#ff6b9d" />
                 <Text style={styles.loadingText}>Uploading...</Text>
               </View>
             </View>
@@ -585,6 +655,32 @@ const ProfileScreen = ({ navigation }) => {
         </View>
       </View>
 
+      {/* Account Settings */}
+      <View style={styles.settingsSection}>
+        <View style={styles.settingRow}>
+          <View>
+            <Text style={styles.settingLabel}>Show Online Status</Text>
+            <Text style={styles.settingSubLabel}>Allow others to see when you're active</Text>
+          </View>
+          <Switch
+            value={profile.showOnlineStatus}
+            onValueChange={(value) => setProfile({...profile, showOnlineStatus: value})}
+            trackColor={{ false: "#767577", true: "#ffb3cc" }}
+            thumbColor={profile.showOnlineStatus ? "#ff6b9d" : "#f4f3f4"}
+          />
+        </View>
+
+        <TouchableOpacity style={styles.logoutButton} onPress={logout}>
+          <MaterialIcons name="exit-to-app" size={20} color="#666" />
+          <Text style={styles.logoutButtonText}>Logout</Text>
+        </TouchableOpacity>
+        
+        <TouchableOpacity style={styles.deleteAccountButton} onPress={handleDeleteAccount}>
+          <MaterialIcons name="delete-forever" size={20} color="#dc3545" />
+          <Text style={styles.deleteAccountButtonText}>Delete Account</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Prompts Modal */}
       <Modal
         animationType="slide"
@@ -689,11 +785,58 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#f8f9fa',
   },
+  center: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  scrollContent: {
+    paddingBottom: 40,
+  },
   headerSection: {
     backgroundColor: '#fff',
     padding: 20,
+    alignItems: 'center',
     borderBottomWidth: 1,
     borderBottomColor: '#eee',
+  },
+  avatarContainer: {
+    position: 'relative',
+    marginBottom: 15,
+  },
+  mainAvatar: {
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    borderWidth: 3,
+    borderColor: '#ff6b9d',
+  },
+  verifiedBadge: {
+    position: 'absolute',
+    bottom: 0,
+    right: 5,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 2,
+  },
+  userName: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#333',
+  },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+    gap: 5,
+  },
+  nameVerifiedIcon: {
+    marginLeft: 2,
+  },
+  userLocation: {
+    fontSize: 16,
+    color: '#666',
+    marginBottom: 20,
   },
   header: {
     fontSize: 28,
@@ -1113,6 +1256,71 @@ const styles = StyleSheet.create({
   },
   selectedInterestText: {
     color: 'white',
+  },
+  settingsSection: {
+    margin: 15,
+    marginTop: 0,
+    gap: 10,
+    marginBottom: 30,
+    backgroundColor: '#fff',
+    padding: 20,
+    borderRadius: 15,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  settingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+    paddingBottom: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  settingLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+  },
+  settingSubLabel: {
+    fontSize: 12,
+    color: '#999',
+    marginTop: 2,
+  },
+  logoutButton: {
+    backgroundColor: '#f8f9fa',
+    padding: 15,
+    borderRadius: 12,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#eee',
+  },
+  logoutButtonText: {
+    color: '#666',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  deleteAccountButton: {
+    backgroundColor: '#fff5f5',
+    padding: 15,
+    borderRadius: 12,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#ffe5e5',
+  },
+  deleteAccountButtonText: {
+    color: '#dc3545',
+    fontSize: 16,
+    fontWeight: '600',
   },
 });
 

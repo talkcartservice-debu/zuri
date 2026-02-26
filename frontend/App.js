@@ -8,19 +8,56 @@ import { AuthProvider, useAuth } from './AuthContext';
 import { SocketContextProvider } from './SocketContext';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
-// Import screens
-import LoginScreen from './screens/LoginScreen';
-import RegisterScreen from './screens/RegisterScreen';
-import HomeScreen from './screens/HomeScreen';
-import ProfileScreen from './screens/ProfileScreen';
-import MatchesScreen from './screens/MatchesScreen';
-import ChatScreen from './screens/ChatScreen';
-import LikesScreen from './screens/LikesScreen';
-import SubscriptionScreen from './screens/SubscriptionScreen';
-import PaymentScreen from './screens/PaymentScreen';
+// Import screens with error handling
+let LoginScreen, RegisterScreen, HomeScreen, ProfileScreen, MatchesScreen, ChatScreen, LikesScreen, SubscriptionScreen, PaymentScreen, ProfileDetailScreen, DiscoverySettingsScreen;
+
+try {
+  LoginScreen = require('./screens/LoginScreen').default;
+  RegisterScreen = require('./screens/RegisterScreen').default;
+  HomeScreen = require('./screens/HomeScreen').default;
+  ProfileScreen = require('./screens/ProfileScreen').default;
+  MatchesScreen = require('./screens/MatchesScreen').default;
+  ChatScreen = require('./screens/ChatScreen').default;
+  LikesScreen = require('./screens/LikesScreen').default;
+  SubscriptionScreen = require('./screens/SubscriptionScreen').default;
+  PaymentScreen = require('./screens/PaymentScreen').default;
+  ProfileDetailScreen = require('./screens/ProfileDetailScreen').default;
+  DiscoverySettingsScreen = require('./screens/DiscoverySettingsScreen').default;
+} catch (error) {
+  console.error('Error loading screens:', error);
+}
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error('App Error Boundary caught:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorTitle}>Oops! Something went wrong</Text>
+          <Text style={styles.errorMessage}>{this.state.error?.toString()}</Text>
+          <Text style={styles.errorHint}>Check console logs for details</Text>
+        </View>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 function HomeTabs() {
   return (
@@ -57,17 +94,24 @@ function HomeTabs() {
 function AppContent() {
   const { token, isLoading } = useAuth();
 
+  React.useEffect(() => {
+    console.log('[AppContent] Initialized - isLoading:', isLoading, 'token exists:', !!token);
+  }, [token, isLoading]);
+
   if (isLoading) {
     return (
       <View style={styles.container}>
-        <Text>Loading...</Text>
+        <Text style={styles.loadingText}>Loading...</Text>
       </View>
     );
   }
 
   return (
-    <NavigationContainer>
-      <Stack.Navigator>
+    <NavigationContainer
+      onReady={() => console.log('[Navigation] Container ready')}
+      onStateChange={(state) => console.log('[Navigation] State changed')}
+    >
+      <Stack.Navigator screenOptions={{ animationEnabled: true }}>
         {token ? (
           <>
             <Stack.Screen 
@@ -75,29 +119,58 @@ function AppContent() {
               component={HomeTabs} 
               options={{ headerShown: false }} 
             />
-            <Stack.Screen 
-              name="Subscription" 
-              component={SubscriptionScreen} 
-              options={{ title: 'Subscription Plans' }} 
-            />
-            <Stack.Screen 
-              name="Payment" 
-              component={PaymentScreen} 
-              options={{ title: 'Buy Roses' }} 
-            />
+            {SubscriptionScreen && (
+              <Stack.Screen 
+                name="Subscription" 
+                component={SubscriptionScreen} 
+                options={{ title: 'Subscription Plans' }} 
+              />
+            )}
+            {PaymentScreen && (
+              <Stack.Screen 
+                name="Payment" 
+                component={PaymentScreen} 
+                options={{ title: 'Buy Roses' }} 
+              />
+            )}
+            {ProfileDetailScreen && (
+              <Stack.Screen 
+                name="ProfileDetail" 
+                component={ProfileDetailScreen} 
+                options={{ headerShown: false }} 
+              />
+            )}
+            {DiscoverySettingsScreen && (
+              <Stack.Screen 
+                name="DiscoverySettings" 
+                component={DiscoverySettingsScreen} 
+                options={{ headerShown: false, presentation: 'modal' }} 
+              />
+            )}
+            {ChatScreen && (
+              <Stack.Screen 
+                name="ChatDetail" 
+                component={ChatScreen} 
+                options={({ route }) => ({ title: route.params?.receiverName || 'Chat' })} 
+              />
+            )}
           </>
         ) : (
           <>
-            <Stack.Screen 
-              name="Login" 
-              component={LoginScreen} 
-              options={{ headerShown: false }} 
-            />
-            <Stack.Screen 
-              name="Register" 
-              component={RegisterScreen} 
-              options={{ headerShown: false }} 
-            />
+            {LoginScreen && (
+              <Stack.Screen 
+                name="Login" 
+                component={LoginScreen} 
+                options={{ headerShown: false }} 
+              />
+            )}
+            {RegisterScreen && (
+              <Stack.Screen 
+                name="Register" 
+                component={RegisterScreen} 
+                options={{ headerShown: false }} 
+              />
+            )}
           </>
         )}
       </Stack.Navigator>
@@ -106,12 +179,16 @@ function AppContent() {
 }
 
 function App() {
+  console.log('[App] Starting application...');
+  
   return (
-    <AuthProvider>
-      <SocketContextProvider>
-        <AppContent />
-      </SocketContextProvider>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <SocketContextProvider>
+          <AppContent />
+        </SocketContextProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -120,6 +197,36 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: '#f5f5f5',
+  },
+  loadingText: {
+    fontSize: 16,
+    color: '#333',
+  },
+  errorContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#fee',
+    padding: 20,
+  },
+  errorTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#c33',
+    marginBottom: 10,
+    textAlign: 'center',
+  },
+  errorMessage: {
+    fontSize: 14,
+    color: '#333',
+    marginBottom: 10,
+    textAlign: 'center',
+  },
+  errorHint: {
+    fontSize: 12,
+    color: '#666',
+    textAlign: 'center',
   },
 });
 

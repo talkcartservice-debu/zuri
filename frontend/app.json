@@ -9,19 +9,26 @@
       "**/*"
     ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.zuri.app"
     },
     "android": {
-      "package": "com.zuri.app"
+      "package": "com.zuri.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/favicon.png",
+        "backgroundColor": "#ffffff"
+      }
     },
-    "developmentClient": false,
+    "developmentClient": true,
+    "updates": {
+      "enabled": false
+    },
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "platforms": [
-      "ios",
-      "android",
-      "web"
-    ]
+    "plugins": [],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    }
   }
 }

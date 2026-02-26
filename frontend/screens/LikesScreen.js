@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -6,44 +6,59 @@ import {
   TouchableOpacity,
   Image,
   FlatList,
-  Alert
+  Alert,
+  ActivityIndicator,
+  RefreshControl
 } from 'react-native';
 import api from '../utils/api';
 import { AuthContext } from '../AuthContext';
 
 const LikesScreen = ({ navigation }) => {
   const [likes, setLikes] = useState([]);
+  const [isPremium, setIsPremium] = useState(false);
   const [loading, setLoading] = useState(true);
-  const { token } = useContext(AuthContext);
+  const [refreshing, setRefreshing] = useState(false);
+  const { userId } = useContext(AuthContext);
 
   useEffect(() => {
     fetchReceivedLikes();
-  }, []);
+  }, [userId]);
 
   const fetchReceivedLikes = async () => {
     try {
-      // Extract user ID from token (simple implementation)
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const userId = payload.userId;
+      if (!userId) {
+        setLoading(false);
+        return;
+      }
       
       const response = await api.get(`/received-likes/${userId}`);
       setLikes(response.data.receivedLikes || []);
+      setIsPremium(response.data.isPremium || false);
       setLoading(false);
     } catch (error) {
-      console.log('Error fetching likes:', error);
+      console.error('Error fetching likes:', error);
+      Alert.alert('Error', 'Failed to load likes');
       setLoading(false);
     }
   };
 
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await fetchReceivedLikes();
+    setRefreshing(false);
+  };
+
   const handleAcceptLike = async (like) => {
     try {
-      // Extract user ID from token (simple implementation)
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const currentUserId = payload.userId;
+      if (!userId) {
+        Alert.alert('Error', 'Authentication failed. Please log in again.');
+        return;
+      }
+      
       const selectedUserId = like.user?.userId;
       
       await api.post('/create-match', {
-        currentUserId,
+        currentUserId: userId,
         selectedUserId
       });
       
@@ -56,15 +71,16 @@ const LikesScreen = ({ navigation }) => {
     }
   };
 
-  const handleSendRose = async (userId) => {
+  const handleSendRose = async (targetUserId) => {
     try {
-      // Extract user ID from token (simple implementation)
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      const currentUserId = payload.userId;
+      if (!userId) {
+        Alert.alert('Error', 'Authentication failed. Please log in again.');
+        return;
+      }
       
       await api.post('/send-rose', {
-        userId: currentUserId,
-        likedUserId: userId
+        userId: userId,
+        likedUserId: targetUserId
       });
       
       Alert.alert('Rose Sent!', 'You sent a rose!');
@@ -74,38 +90,61 @@ const LikesScreen = ({ navigation }) => {
     }
   };
 
-  const renderLike = ({ item }) => (
-    <View style={styles.likeCard}>
-      <Image 
-        source={{uri: item.user?.imageUrls?.[0] || 'https://via.placeholder.com/100'}} 
-        style={styles.avatar} 
-      />
-      <View style={styles.likeInfo}>
-        <Text style={styles.name}>{item.user?.firstName || 'Unknown'}</Text>
-        <Text style={styles.type}>Liked your {item.type || 'profile'}</Text>
-        {item.comment && <Text style={styles.comment}>{item.comment}</Text>}
-      </View>
-      <View style={styles.actionButtons}>
-        <TouchableOpacity 
-          style={styles.acceptButton}
-          onPress={() => handleAcceptLike(item)}
-        >
-          <Text style={styles.acceptButtonText}>Match</Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={styles.roseButton}
-          onPress={() => handleSendRose(item.user?.userId)}
-        >
-          <Text style={styles.roseButtonText}>Rose</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
-  );
+  const renderLike = ({ item }) => {
+    const isBlurred = item.user?.isBlurred;
 
-  if (loading) {
     return (
-      <View style={styles.container}>
-        <Text>Loading likes...</Text>
+      <TouchableOpacity 
+        style={styles.likeCard}
+        onPress={() => {
+          if (isBlurred) {
+            navigation.navigate('Subscription');
+          } else {
+            navigation.navigate('ProfileDetail', { userId: item.user.userId });
+          }
+        }}
+      >
+        <Image 
+          source={{uri: (item.user && Array.isArray(item.user.imageUrls) && item.user.imageUrls.length > 0) ? item.user.imageUrls[0] : 'https://picsum.photos/100/100'}} 
+          style={styles.avatar}
+          blurRadius={isBlurred ? 15 : 0}
+        />
+        <View style={styles.likeInfo}>
+          <Text style={styles.name}>{(item.user && item.user.firstName) || 'Unknown'}</Text>
+          <Text style={styles.type}>Liked your {item.type || 'profile'}</Text>
+          {item.comment && !isBlurred && <Text style={styles.comment}>{item.comment}</Text>}
+          {isBlurred && <Text style={styles.premiumHint}>Subscribe to see who liked you</Text>}
+        </View>
+        {!isBlurred && (
+          <View style={styles.actionButtons}>
+            <TouchableOpacity 
+              style={styles.acceptButton}
+              onPress={() => handleAcceptLike(item)}
+            >
+              <Text style={styles.acceptButtonText}>Match</Text>
+            </TouchableOpacity>
+            <TouchableOpacity 
+              style={styles.roseButton}
+              onPress={() => handleSendRose((item.user && item.user.userId) || '')}
+            >
+              <Text style={styles.roseButtonText}>Rose</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        {isBlurred && (
+          <View style={styles.lockContainer}>
+            <Text style={styles.lockIcon}>🔒</Text>
+          </View>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
+  if (loading && !refreshing) {
+    return (
+      <View style={[styles.container, styles.center]}>
+        <ActivityIndicator size="large" color="#ff6b9d" />
+        <Text style={styles.loadingText}>Loading likes...</Text>
       </View>
     );
   }
@@ -125,6 +164,9 @@ const LikesScreen = ({ navigation }) => {
           renderItem={renderLike}
           keyExtractor={(item) => item.userId || Math.random().toString()}
           contentContainerStyle={styles.listContainer}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#ff6b9d']} />
+          }
         />
       ) : (
         <View style={styles.emptyContainer}>
@@ -141,6 +183,15 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#fff',
     padding: 20,
+  },
+  center: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingText: {
+    marginTop: 15,
+    fontSize: 16,
+    color: '#666',
   },
   listContainer: {
     paddingBottom: 20,
@@ -183,6 +234,20 @@ const styles = StyleSheet.create({
     color: '#999',
     marginTop: 5,
     fontStyle: 'italic',
+  },
+  premiumHint: {
+    fontSize: 12,
+    color: '#ff6b9d',
+    marginTop: 5,
+    fontWeight: 'bold',
+  },
+  lockContainer: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 10,
+  },
+  lockIcon: {
+    fontSize: 20,
   },
   actionButtons: {
     flexDirection: 'column',

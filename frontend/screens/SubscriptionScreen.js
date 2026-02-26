@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useContext } from 'react';
 import {
   View,
   Text,
@@ -8,10 +8,12 @@ import {
   FlatList
 } from 'react-native';
 import api from '../utils/api';
+import { AuthContext } from '../AuthContext';
 
 const SubscriptionScreen = ({ navigation }) => {
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [loading, setLoading] = useState(false);
+  const { userId } = useContext(AuthContext);
 
   const subscriptionPlans = [
     {
@@ -54,9 +56,16 @@ const SubscriptionScreen = ({ navigation }) => {
       return;
     }
 
+    if (!userId) {
+      Alert.alert('Error', 'Authentication failed. Please log in again.');
+      return;
+    }
+
     setLoading(true);
     try {
+      console.log('[SubscriptionScreen] Subscribing to plan:', { userId, ...selectedPlan });
       const response = await api.post('/subscribe', {
+        userId,
         plan: {
           plan: selectedPlan.plan,
           price: selectedPlan.price
@@ -67,7 +76,7 @@ const SubscriptionScreen = ({ navigation }) => {
       Alert.alert('Success', 'Subscription purchased successfully!');
       navigation.goBack();
     } catch (error) {
-      console.log('Subscription error:', error);
+      console.error('[SubscriptionScreen] Subscription error:', error);
       Alert.alert('Error', error.response?.data?.message || 'Failed to subscribe');
     } finally {
       setLoading(false);

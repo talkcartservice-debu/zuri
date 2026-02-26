@@ -1,12 +1,19 @@
 {
-  "dependencies": {
-    "@expo/webpack-config": "^19.0.0",
-    "axios": "^0.27.2",
-    "expo": "~54.0.0",
-    "expo-dev-client": "~5.0.0"
+  "name": "date app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cd frontend && npm install && npx expo export --platform web",
+    "dev": "cd frontend && npm run dev",
+    "start": "cd frontend && npm start",
+    "android": "cd frontend && npm run android",
+    "android:dev": "cd frontend && expo run:android --dev-client",
+    "ios": "cd frontend && npm run ios",
+    "ios:dev": "cd frontend && expo run:ios --dev-client",
+    "web": "cd frontend && npm run web"
   },
   "devDependencies": {
-    "@babel/plugin-transform-runtime": "^7.29.0",
-    "process": "^0.11.10"
+    "@babel/core": "^7.29.0"
   }
 }

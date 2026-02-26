@@ -1,9 +1,12 @@
 // API utility with interceptors
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 
 // Load environment variables
-const BASE_URL = process.env.BASE_URL || 'http://localhost:9000';
+// For Android devices, use the machine IP instead of localhost
+const BASE_URL = process.env.BASE_URL || 
+  (Platform.OS === 'android' ? 'http://192.168.1.2:9000' : 'http://localhost:9000');
 
 const api = axios.create({
   baseURL: BASE_URL,

@@ -38,10 +38,31 @@ const userSchema = new mongoose.Schema({
   dateOfBirth: String,
   type: String,
   location: String,
+  travelLocation: String, // Premium: For Travel Mode
   hometown: String,
   workPlace: String,
   jobTitle: String,
   datingPreferences: [String],
+  distancePreference: {
+    type: Number,
+    default: 50
+  },
+  minAgePreference: {
+    type: Number,
+    default: 18
+  },
+  maxAgePreference: {
+    type: Number,
+    default: 100
+  },
+  globalVisible: {
+    type: Boolean,
+    default: true
+  },
+  verifiedOnly: {
+    type: Boolean,
+    default: false
+  },
   lookingFor: String,
   imageUrls: [String],
   prompts: [{
@@ -75,7 +96,20 @@ const userSchema = new mongoose.Schema({
     }
   }],
   matches: [String],
+  lastLikedUserId: String, // Premium: For Undo feature
   blockedUsers: [String],
+  profileViews: {
+    type: Number,
+    default: 0
+  },
+  showOnlineStatus: {
+    type: Boolean,
+    default: true
+  },
+  verified: {
+    type: Boolean,
+    default: false
+  },
   likesLastUpdated: Date,
   subscriptions: [{
     subscriptionId: String,

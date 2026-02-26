@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useContext } from 'react';
 import {
   View,
   Text,
@@ -8,10 +8,12 @@ import {
   FlatList
 } from 'react-native';
 import api from '../utils/api';
+import { AuthContext } from '../AuthContext';
 
 const PaymentScreen = ({ navigation }) => {
   const [selectedRoses, setSelectedRoses] = useState(null);
   const [loading, setLoading] = useState(false);
+  const { userId } = useContext(AuthContext);
 
   const rosePackages = [
     {
@@ -50,16 +52,23 @@ const PaymentScreen = ({ navigation }) => {
       return;
     }
 
+    if (!userId) {
+      Alert.alert('Error', 'Authentication failed. Please log in again.');
+      return;
+    }
+
     setLoading(true);
     try {
+      console.log('[PaymentScreen] Purchasing roses:', { userId, rosesToAdd: selectedRoses.roses });
       const response = await api.post('/payment-success', {
+        userId,
         rosesToAdd: selectedRoses.roses
       });
 
       Alert.alert('Success', `${selectedRoses.roses} roses added to your account!`);
       navigation.goBack();
     } catch (error) {
-      console.log('Payment error:', error);
+      console.error('[PaymentScreen] Payment error:', error);
       Alert.alert('Error', error.response?.data?.message || 'Failed to purchase roses');
     } finally {
       setLoading(false);

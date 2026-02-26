@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -9,13 +9,16 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  DatePickerIOS,
-  Modal
+  Modal,
+  ActivityIndicator
 } from 'react-native';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import api from '../utils/api';
+import { useAuth } from '../AuthContext';
 
 const RegisterScreen = ({ navigation }) => {
-  const [step, setStep] = useState(1);
+  const { login } = useAuth();
+  const [showDatePicker, setShowDatePicker] = useState(false);
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -30,14 +33,23 @@ const RegisterScreen = ({ navigation }) => {
 
   const [errors, setErrors] = useState({});
   const [isCheckingEmail, setIsCheckingEmail] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [passwordStrength, setPasswordStrength] = useState('');
+  const [emailCheckTimeout, setEmailCheckTimeout] = useState(null);
   
-  // Debug log step changes
+  // Component mount effect
   React.useEffect(() => {
-    console.log('Step changed to:', step);
-  }, [step]);
+    console.log('Register screen mounted');
+    return () => {
+      if (emailCheckTimeout) {
+        clearTimeout(emailCheckTimeout);
+      }
+    };
+  }, [emailCheckTimeout]);
 
-  const validateStep1 = () => {
+  const validateAll = () => {
     const newErrors = {};
+    // Validate account fields
     if (!formData.firstName.trim()) newErrors.firstName = 'First name is required';
     if (!formData.lastName.trim()) newErrors.lastName = 'Last name is required';
     if (!formData.email.trim()) newErrors.email = 'Email is required';
@@ -45,73 +57,22 @@ const RegisterScreen = ({ navigation }) => {
     if (errors.email && errors.email === 'This email is already registered') newErrors.email = errors.email; // Preserve email availability error
     if (!formData.password) newErrors.password = 'Password is required';
     if (formData.password && formData.password.length < 6) newErrors.password = 'Password must be at least 6 characters';
-    
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
-  // Debounced email availability check
-  const checkEmailAvailability = async (email) => {
-    if (!email || !/\S+@\S+\.\S+/.test(email)) return;
-    
-    // Don't check if we're not on step 1
-    if (step !== 1) return;
-    
-    setIsCheckingEmail(true);
-    try {
-      // Use login endpoint to check if email exists
-      // 404 means email doesn't exist (good for registration)
-      // 401 means email exists but wrong password (email taken)
-      // 400 means invalid input (shouldn't happen with our validation)
-      const response = await api.post('/login', {
-        email: email,
-        password: 'temp123456' // Using longer password to avoid validation issues
-      });
+    // Additional password strength validation
+    if (formData.password && formData.password.length >= 6) {
+      // Check for at least one uppercase, one lowercase, and one number
+      const hasUpperCase = /[A-Z]/.test(formData.password);
+      const hasLowerCase = /[a-z]/.test(formData.password);
+      const hasNumber = /[0-9]/.test(formData.password);
       
-      // If login succeeds, email exists
-      if (response.status === 200) {
-        setErrors(prev => ({ ...prev, email: 'This email is already registered' }));
+      if (!(hasUpperCase && hasLowerCase && hasNumber)) {
+        newErrors.password = 'Password must contain uppercase, lowercase, and number';
       }
-    } catch (error) {
-      console.log('Email check result:', error.response?.status, error.response?.data);
-      
-      // Handle different error responses
-      if (error.response?.status === 401) {
-        // Invalid password means user exists
-        setErrors(prev => ({ ...prev, email: 'This email is already registered' }));
-      } else if (error.response?.status === 400) {
-        // Bad request - likely validation error, ignore
-        console.log('Email validation error (ignoring):', error.response.data);
-      } else if (error.response?.status === 404) {
-        // User not found - this is what we want for new registration
-        // Clear any existing email errors
-        setErrors(prev => {
-          const newErrors = { ...prev };
-          if (newErrors.email === 'This email is already registered') {
-            delete newErrors.email;
-          }
-          return newErrors;
-        });
-      }
-      // Other errors (500, etc.) are ignored
-    } finally {
-      setIsCheckingEmail(false);
     }
-  };
-
-  // Debounce function
-  const debounce = (func, delay) => {
-    let timeoutId;
-    return (...args) => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => func.apply(null, args), delay);
-    };
-  };
-
-  const debouncedEmailCheck = debounce(checkEmailAvailability, 2000); // Increased to 2 seconds
-
-  const validateStep2 = () => {
-    const newErrors = {};
+    
+    // Update password strength indicator
+    updatePasswordStrength(formData.password);
+    
+    // Validate profile fields
     if (!formData.gender) newErrors.gender = 'Gender is required';
     if (!formData.dateOfBirth) newErrors.dateOfBirth = 'Date of birth is required';
     if (formData.dateOfBirth && !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(formData.dateOfBirth)) {
@@ -149,44 +110,143 @@ const RegisterScreen = ({ navigation }) => {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleNext = () => {
-    console.log('handleNext called, step:', step);
+  // Email availability check with debouncing
+  const checkEmailAvailability = async (email) => {
+    // Validate email format first
+    if (!email || !/\S+@\S+\.\S+/.test(email)) {
+      setIsCheckingEmail(false);
+      return;
+    }
     
-    if (step === 1) {
-      console.log('Validating step 1');
-      if (validateStep1()) {
-        console.log('Step 1 validation passed, moving to step 2');
-        setStep(2);
+    setIsCheckingEmail(true);
+    try {
+      const response = await api.post('/check-email', { email });
+      
+      if (!response.data.available) {
+        setErrors(prev => ({ ...prev, email: 'This email is already registered' }));
       } else {
-        console.log('Step 1 validation failed');
-        return; // Stay on step 1
+        // Clear any existing email errors
+        setErrors(prev => {
+          const newErrors = { ...prev };
+          if (newErrors.email === 'This email is already registered') {
+            delete newErrors.email;
+          }
+          return newErrors;
+        });
       }
-    } else if (step === 2) {
-      console.log('Validating step 2');
-      if (validateStep2()) {
-        console.log('Step 2 validation passed, registering user');
-        handleRegister();
-      } else {
-        console.log('Step 2 validation failed');
-        return; // Stay on step 2
-      }
+    } catch (error) {
+      console.log('Email check error:', error.response?.data || error.message);
+      
+      // For errors, clear the "already registered" error to not block registration
+      setErrors(prev => {
+        const newErrors = { ...prev };
+        if (newErrors.email === 'This email is already registered') {
+          delete newErrors.email;
+        }
+        return newErrors;
+      });
+    } finally {
+      setIsCheckingEmail(false);
+    }
+  };
+
+  // Debounced email check handler
+  const handleEmailChange = (text) => {
+    // Clear any previous timeout
+    if (emailCheckTimeout) {
+      clearTimeout(emailCheckTimeout);
+    }
+    
+    setFormData({...formData, email: text});
+    
+    // Clear previous email error when user starts typing
+    if (errors.email && errors.email !== 'This email is already registered') {
+      setErrors(prev => ({ ...prev, email: '' }));
+    }
+    
+    // Only check if email format looks valid
+    if (/\S+@\S+\.\S+/.test(text)) {
+      setIsCheckingEmail(true);
+      // Set a new timeout for debounced check
+      const newTimeout = setTimeout(() => {
+        checkEmailAvailability(text);
+      }, 2000);
+      setEmailCheckTimeout(newTimeout);
+    } else {
+      setIsCheckingEmail(false);
+    }
+  };
+
+  // Password strength indicator function
+  const updatePasswordStrength = (password) => {
+    if (!password) {
+      setPasswordStrength('');
+      return;
+    }
+    
+    let strength = 0;
+    let strengthText = '';
+    
+    // Length check
+    if (password.length >= 6) strength++;
+    if (password.length >= 10) strength++;
+    
+    // Character variety checks
+    if (/[A-Z]/.test(password)) strength++;
+    if (/[a-z]/.test(password)) strength++;
+    if (/[0-9]/.test(password)) strength++;
+    if (/[^A-Za-z0-9]/.test(password)) strength++; // Special characters
+    
+    // Determine strength level
+    if (strength <= 2) {
+      strengthText = 'Weak';
+    } else if (strength <= 4) {
+      strengthText = 'Medium';
+    } else {
+      strengthText = 'Strong';
+    }
+    
+    setPasswordStrength(strengthText);
+  };
+
+  // Get color based on password strength
+  const getStrengthColor = (strength) => {
+    switch (strength) {
+      case 'Weak':
+        return { color: '#ff6b6b' };
+      case 'Medium':
+        return { color: '#f9ca24' };
+      case 'Strong':
+        return { color: '#2ecc71' };
+      default:
+        return { color: '#999' };
+    }
+  };
+
+
+
+  const handleNext = () => {
+    console.log('handleNext called');
+    
+    console.log('Validating all fields');
+    if (validateAll()) {
+      console.log('All validations passed, registering user');
+      handleRegister();
+    } else {
+      console.log('Validation failed');
+      return; // Stay on the form
     }
   };
 
   const handleRegister = async () => {
-    // Safety check - should only be called on step 2
-    if (step !== 2) {
-      console.log('ERROR: handleRegister called on step', step, 'instead of step 2');
-      Alert.alert('Registration Error', 'Registration can only be completed on the final step.');
-      return;
-    }
-    
     // Additional check - don't register if email is already taken
     if (errors.email === 'This email is already registered') {
       Alert.alert('Email Already Registered', 'Please use a different email address or login with existing account.');
-      setStep(1); // Go back to step 1 to change email
       return;
     }
+    
+    // Set loading state
+    setIsLoading(true);
     
     try {
       const response = await api.post('/register', {
@@ -200,9 +260,10 @@ const RegisterScreen = ({ navigation }) => {
       });
 
       if (response.data.token) {
-        Alert.alert('Success', 'Registration successful! Please login with your credentials.', [
-          { text: 'OK', onPress: () => navigation.navigate('Login') }
-        ]);
+        // Store token in auth context which will trigger navigation to Main/Home
+        await login(response.data.token);
+        // Don't show alert - let navigation change handle the transition
+        // The token change will automatically update the navigation stack to authenticated state
       }
     } catch (error) {
       console.log('Registration error:', error.response?.data || error.message);
@@ -219,7 +280,6 @@ const RegisterScreen = ({ navigation }) => {
         );
         // Also update the form to show the email error
         setErrors(prev => ({ ...prev, email: 'This email is already registered' }));
-        setStep(1); // Go back to step 1 to fix the email
       } else if (error.response?.status === 400) {
         Alert.alert('Invalid Input', error.response.data.error || 'Please check your information and try again.');
       } else if (error.response?.status === 429) {
@@ -227,13 +287,16 @@ const RegisterScreen = ({ navigation }) => {
       } else {
         Alert.alert('Registration Failed', error.response?.data?.error || 'Failed to register. Please try again.');
       }
+    } finally {
+      // Reset loading state
+      setIsLoading(false);
     }
   };
 
-  const renderStep1 = () => (
+  const renderAllFields = () => (
     <View style={styles.form}>
-      <Text style={styles.stepTitle}>Create Account</Text>
-      <Text style={styles.stepSubtitle}>Let's get started with your basic information</Text>
+      <Text style={styles.stepTitle}>Create Your Account</Text>
+      <Text style={styles.stepSubtitle}>Complete your profile to get started</Text>
       
       <TextInput
         style={[styles.input, errors.firstName && styles.inputError]}
@@ -255,18 +318,7 @@ const RegisterScreen = ({ navigation }) => {
         style={[styles.input, errors.email && styles.inputError]}
         placeholder="Email"
         value={formData.email}
-        onChangeText={(text) => {
-          setFormData({...formData, email: text});
-          // Clear previous email error when user starts typing
-          if (errors.email && errors.email !== 'This email is already registered') {
-            setErrors(prev => ({ ...prev, email: '' }));
-          }
-          // Check email availability after user stops typing (increased debounce time)
-          // Only check if we're on step 1 and email format is valid
-          if (step === 1 && /\S+@\S+\.\S+/.test(text)) {
-            debouncedEmailCheck(text);
-          }
-        }}
+        onChangeText={handleEmailChange}
         keyboardType="email-address"
         autoCapitalize="none"
       />
@@ -277,17 +329,19 @@ const RegisterScreen = ({ navigation }) => {
         style={[styles.input, errors.password && styles.inputError]}
         placeholder="Password"
         value={formData.password}
-        onChangeText={(text) => setFormData({...formData, password: text})}
+        onChangeText={(text) => {
+          setFormData({...formData, password: text});
+          updatePasswordStrength(text);
+        }}
         secureTextEntry
       />
-      {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
-    </View>
-  );
-
-  const renderStep2 = () => (
-    <View style={styles.form}>
-      <Text style={styles.stepTitle}>About You</Text>
-      <Text style={styles.stepSubtitle}>Tell us more about yourself</Text>
+      {errors.password ? (
+        <Text style={styles.errorText}>{errors.password}</Text>
+      ) : (
+        passwordStrength ? (
+          <Text style={[styles.helperText, getStrengthColor(passwordStrength)]}>Password strength: {passwordStrength}</Text>
+        ) : null
+      )}
       
       <View style={styles.genderContainer}>
         <Text style={styles.label}>Gender</Text>
@@ -308,26 +362,158 @@ const RegisterScreen = ({ navigation }) => {
         {errors.gender && <Text style={styles.errorText}>{errors.gender}</Text>}
       </View>
       
+      {Platform.OS === 'ios' ? (
+        <View style={styles.datePickerContainer}>
+          <Text style={styles.label}>Date of Birth</Text>
+          <TouchableOpacity 
+            style={[styles.input, errors.dateOfBirth && styles.inputError]}
+            onPress={() => setShowDatePicker(true)}
+          >
+            <Text style={{color: formData.dateOfBirth ? '#333' : '#999'}}>
+              {formData.dateOfBirth || "Select Date of Birth"}
+            </Text>
+          </TouchableOpacity>
+          
+          {showDatePicker && (
+            <DatePickerIOS
+              date={formData.dateOfBirth ? new Date(formData.dateOfBirth) : new Date()}
+              onDateChange={(date) => {
+                // Format date as YYYY-MM-DD
+                const formattedDate = date.toISOString().split('T')[0];
+                setFormData({...formData, dateOfBirth: formattedDate});
+                setShowDatePicker(false);
+              }}
+              maximumDate={new Date(Date.now() - 18 * 365 * 24 * 60 * 60 * 1000)} // 18 years ago
+              minimumDate={new Date(Date.now() - 100 * 365 * 24 * 60 * 60 * 1000)} // 100 years ago
+            />
+          )}
+        </View>
+      ) : (
+        <TextInput
+          style={[styles.input, errors.dateOfBirth && styles.inputError]}
+          placeholder="Date of Birth (YYYY-MM-DD)"
+          value={formData.dateOfBirth}
+          onChangeText={(text) => {
+            // Auto-format the input to YYYY-MM-DD
+            let formattedText = text.replace(/[^0-9]/g, ''); // Remove non-digits
+            
+            if (formattedText.length > 4) {
+              formattedText = formattedText.substring(0, 4) + '-' + formattedText.substring(4);
+            }
+            if (formattedText.length > 7) {
+              formattedText = formattedText.substring(0, 7) + '-' + formattedText.substring(7, 9);
+            }
+            
+            setFormData({...formData, dateOfBirth: formattedText});
+          }}
+          placeholderTextColor="#999"
+          maxLength={10}
+        />
+      )}
+      {errors.dateOfBirth && <Text style={styles.errorText}>{errors.dateOfBirth}</Text>}
+      <Text style={styles.helperText}>Enter your birth date in YYYY-MM-DD format (e.g., 1990-05-15)</Text>
+      
       <TextInput
-        style={[styles.input, errors.dateOfBirth && styles.inputError]}
-        placeholder="Date of Birth (YYYY-MM-DD)"
-        value={formData.dateOfBirth}
-        onChangeText={(text) => {
-          // Auto-format the input to YYYY-MM-DD
-          let formattedText = text.replace(/[^0-9]/g, ''); // Remove non-digits
-          
-          if (formattedText.length > 4) {
-            formattedText = formattedText.substring(0, 4) + '-' + formattedText.substring(4);
-          }
-          if (formattedText.length > 7) {
-            formattedText = formattedText.substring(0, 7) + '-' + formattedText.substring(7, 9);
-          }
-          
-          setFormData({...formData, dateOfBirth: formattedText});
-        }}
-        placeholderTextColor="#999"
-        maxLength={10}
+        style={styles.input}
+        placeholder="Location (City)"
+        value={formData.location}
+        onChangeText={(text) => setFormData({...formData, location: text})}
       />
+      
+      <View style={styles.datingPreferencesContainer}>
+        <Text style={styles.label}>Who are you interested in?</Text>
+        <View style={styles.preferenceOptions}>
+          <TouchableOpacity 
+            style={[styles.preferenceOption, formData.datingPreferences.includes('male') && styles.selectedPreference]}
+            onPress={() => {
+              const prefs = formData.datingPreferences.includes('male') 
+                ? formData.datingPreferences.filter(p => p !== 'male')
+                : [...formData.datingPreferences, 'male'];
+              setFormData({...formData, datingPreferences: prefs});
+            }}
+          >
+            <Text style={[styles.preferenceText, formData.datingPreferences.includes('male') && styles.selectedPreferenceText]}>Men</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            style={[styles.preferenceOption, formData.datingPreferences.includes('female') && styles.selectedPreference]}
+            onPress={() => {
+              const prefs = formData.datingPreferences.includes('female') 
+                ? formData.datingPreferences.filter(p => p !== 'female')
+                : [...formData.datingPreferences, 'female'];
+              setFormData({...formData, datingPreferences: prefs});
+            }}
+          >
+            <Text style={[styles.preferenceText, formData.datingPreferences.includes('female') && styles.selectedPreferenceText]}>Women</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+      
+      <View style={styles.lookingForContainer}>
+        <Text style={styles.label}>I'm looking for</Text>
+        <View style={styles.lookingForOptions}>
+          <TouchableOpacity 
+            style={[styles.lookingForOption, formData.lookingFor === 'dating' && styles.selectedLookingFor]}
+            onPress={() => setFormData({...formData, lookingFor: 'dating'})}
+          >
+            <Text style={[styles.lookingForText, formData.lookingFor === 'dating' && styles.selectedLookingForText]}>Dating</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            style={[styles.lookingForOption, formData.lookingFor === 'friendship' && styles.selectedLookingFor]}
+            onPress={() => setFormData({...formData, lookingFor: 'friendship'})}
+          >
+            <Text style={[styles.lookingForText, formData.lookingFor === 'friendship' && styles.selectedLookingForText]}>Friendship</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+      
+      {Platform.OS === 'ios' ? (
+        <View style={styles.datePickerContainer}>
+          <Text style={styles.label}>Date of Birth</Text>
+          <TouchableOpacity 
+            style={[styles.input, errors.dateOfBirth && styles.inputError]}
+            onPress={() => setShowDatePicker(true)}
+          >
+            <Text style={{color: formData.dateOfBirth ? '#333' : '#999'}}>
+              {formData.dateOfBirth || "Select Date of Birth"}
+            </Text>
+          </TouchableOpacity>
+          
+          {showDatePicker && (
+            <DatePickerIOS
+              date={formData.dateOfBirth ? new Date(formData.dateOfBirth) : new Date()}
+              onDateChange={(date) => {
+                // Format date as YYYY-MM-DD
+                const formattedDate = date.toISOString().split('T')[0];
+                setFormData({...formData, dateOfBirth: formattedDate});
+                setShowDatePicker(false);
+              }}
+              maximumDate={new Date(Date.now() - 18 * 365 * 24 * 60 * 60 * 1000)} // 18 years ago
+              minimumDate={new Date(Date.now() - 100 * 365 * 24 * 60 * 60 * 1000)} // 100 years ago
+            />
+          )}
+        </View>
+      ) : (
+        <TextInput
+          style={[styles.input, errors.dateOfBirth && styles.inputError]}
+          placeholder="Date of Birth (YYYY-MM-DD)"
+          value={formData.dateOfBirth}
+          onChangeText={(text) => {
+            // Auto-format the input to YYYY-MM-DD
+            let formattedText = text.replace(/[^0-9]/g, ''); // Remove non-digits
+            
+            if (formattedText.length > 4) {
+              formattedText = formattedText.substring(0, 4) + '-' + formattedText.substring(4);
+            }
+            if (formattedText.length > 7) {
+              formattedText = formattedText.substring(0, 7) + '-' + formattedText.substring(7, 9);
+            }
+            
+            setFormData({...formData, dateOfBirth: formattedText});
+          }}
+          placeholderTextColor="#999"
+          maxLength={10}
+        />
+      )}
       {errors.dateOfBirth && <Text style={styles.errorText}>{errors.dateOfBirth}</Text>}
       <Text style={styles.helperText}>Enter your birth date in YYYY-MM-DD format (e.g., 1990-05-15)</Text>
       
@@ -397,26 +583,29 @@ const RegisterScreen = ({ navigation }) => {
           <Text style={styles.subtitle}>Find your perfect match</Text>
         </View>
         
-        <View style={styles.progressContainer}>
-          <View style={[styles.progressBar, { width: `${(step / 2) * 100}%` }]} />
-        </View>
-        <Text style={styles.stepIndicator}>Step {step} of 2</Text>
-        
-        {step === 1 ? renderStep1() : renderStep2()}
+        {renderAllFields()}
         
         <View style={styles.buttonContainer}>
-          <TouchableOpacity style={styles.nextButton} onPress={handleNext}>
-            <Text style={styles.buttonText}>
-              {step === 1 ? 'Continue' : 'Create Account'}
-            </Text>
+          <TouchableOpacity 
+            style={[styles.nextButton, isLoading && styles.disabledButton]} 
+            onPress={handleNext}
+            disabled={isLoading}
+          >
+            {isLoading ? (
+              <ActivityIndicator size="small" color="#ffffff" />
+            ) : (
+              <Text style={styles.buttonText}>
+                Create Account
+              </Text>
+            )}
           </TouchableOpacity>
           
           <TouchableOpacity 
             style={styles.backButton} 
-            onPress={() => step === 1 ? navigation.navigate('Login') : setStep(1)}
+            onPress={() => navigation.navigate('Login')}
           >
             <Text style={styles.backButtonText}>
-              {step === 1 ? 'Back to Login' : 'Previous'}
+              Back to Login
             </Text>
           </TouchableOpacity>
         </View>
@@ -448,23 +637,7 @@ const styles = StyleSheet.create({
     fontSize: 18,
     color: '#666',
   },
-  progressContainer: {
-    height: 4,
-    backgroundColor: '#eee',
-    borderRadius: 2,
-    marginBottom: 10,
-  },
-  progressBar: {
-    height: '100%',
-    backgroundColor: '#ff6b9d',
-    borderRadius: 2,
-  },
-  stepIndicator: {
-    textAlign: 'center',
-    marginBottom: 20,
-    color: '#666',
-    fontSize: 16,
-  },
+
   stepTitle: {
     fontSize: 28,
     fontWeight: 'bold',
@@ -589,6 +762,9 @@ const styles = StyleSheet.create({
   selectedLookingForText: {
     color: 'white',
   },
+  datePickerContainer: {
+    marginBottom: 20,
+  },
   buttonContainer: {
     marginTop: 20,
   },
@@ -598,6 +774,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     marginBottom: 15,
+  },
+  disabledButton: {
+    backgroundColor: '#cccccc',
   },
   buttonText: {
     color: 'white',

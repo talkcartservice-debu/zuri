@@ -1,14 +1,23 @@
 // Centralized configuration file for Zuri frontend
+import { Platform } from 'react-native';
+
+const getBackendURL = () => {
+  if (Platform.OS === 'android') {
+    return 'http://192.168.1.2:9000';
+  }
+  return process.env.BASE_URL || 'http://localhost:9000';
+};
+
 const config = {
   // API Configuration
   API: {
-    BASE_URL: process.env.BASE_URL || 'http://localhost:9000',
+    BASE_URL: getBackendURL(),
     TIMEOUT: 10000,
   },
   
   // WebSocket Configuration
   WEBSOCKET: {
-    BASE_URL: process.env.WS_URL || 'http://localhost:4000',
+    BASE_URL: getBackendURL(),
   },
   
   // Cloudinary Configuration

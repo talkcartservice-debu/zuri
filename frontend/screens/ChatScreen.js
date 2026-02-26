@@ -11,88 +11,138 @@ import {
   Alert,
   Modal,
   Pressable,
-  Image
+  Image,
+  ActivityIndicator,
+  RefreshControl
 } from 'react-native';
 import { useSocket } from '../SocketContext';
 import api from '../utils/api';
+import messageQueue from '../utils/messageQueue';
+import messageValidator from '../utils/messageValidator';
+import mediaHandler from '../utils/mediaHandler';
+import messageSearch from '../utils/messageSearch';
+import typingDebounce from '../utils/typingDebounce';
+import notificationHandler from '../utils/notificationHandler';
+import retryHandler from '../utils/retryHandler';
 import { AuthContext } from '../AuthContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 
-const ChatScreen = ({ navigation }) => {
+const ChatScreen = ({ navigation, route }) => {
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [messagesLoading, setMessagesLoading] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [typingUsers, setTypingUsers] = useState([]);
   const [showReactions, setShowReactions] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState(null);
   const [showOptions, setShowOptions] = useState(false);
   const [conversations, setConversations] = useState([]);
-  const [currentChat, setCurrentChat] = useState(null);
+  const [currentChat, setCurrentChat] = useState(route.params?.receiverId || null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [queuedMessages, setQueuedMessages] = useState([]);
+  const [isOnline, setIsOnline] = useState(true);
+  const [userPresence, setUserPresence] = useState({});
+  const [chatUserOnline, setChatUserOnline] = useState(false);
+  const [rateLimitStatus, setRateLimitStatus] = useState(null);
+  const [rateLimitWarning, setRateLimitWarning] = useState(null);
+  const [selectedMedia, setSelectedMedia] = useState(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [showMediaOptions, setShowMediaOptions] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchResults, setSearchResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [searchOffset, setSearchOffset] = useState(0);
+  const searchTimeoutRef = useRef(null);
+  const [paginationOffset, setPaginationOffset] = useState(0);
+  const [hasMoreMessages, setHasMoreMessages] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [conversationsOffset, setConversationsOffset] = useState(0);
+  const [hasMoreConversations, setHasMoreConversations] = useState(true);
+  const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   
   const flatListRef = useRef(null);
-  const { socket } = useSocket();
-  const { token } = useContext(AuthContext);
+  const { socket, connectionError, reconnect } = useSocket();
+  const { token, userId: senderId, isPremium } = useContext(AuthContext);
+  const unsubscribeQueue = useRef(null);
+  const unsubscribeConnectivity = useRef(null);
   
   // Available reactions
   const reactions = ['👍', '❤️', '😂', '😮', '😢', '😡'];
 
-  // Helper function to decode user ID from JWT token
-  const decodeTokenUserId = (token) => {
-    try {
-      if (!token) return null;
-      const parts = token.split('.');
-      if (parts.length !== 3) return null;
-      const payload = parts[1];
-      const decodedPayload = JSON.parse(atob(payload));
-      return decodedPayload.userId;
-    } catch (error) {
-      console.error('Error decoding token:', error);
-      return null;
-    }
-  };
-
-  // Get sender ID from token
-  const senderId = token ? decodeTokenUserId(token) : 'demo-sender-id';
-  // For demo purposes, we'll use a mock receiver ID
-  const receiverId = currentChat || 'demo-receiver-id';
-  const chatId = `${Math.min(senderId, receiverId)}_${Math.max(senderId, receiverId)}`;
+  const receiverId = currentChat;
+  const chatId = senderId && receiverId 
+    ? `${Math.min(senderId, receiverId)}_${Math.max(senderId, receiverId)}`
+    : null;
 
   useEffect(() => {
+    // Setup push notifications
+    const setupPushNotifications = async () => {
+      if (senderId) {
+        const result = await notificationHandler.setupNotifications(senderId);
+        if (result.success) {
+          console.log('[ChatScreen] Push notifications set up successfully');
+          notificationHandler.setupNotificationListeners(navigation);
+        } else {
+          console.warn('[ChatScreen] Failed to set up push notifications:', result.error);
+        }
+      }
+    };
+
     // Fetch conversations list
-    fetchConversations();
+    const loadConversations = async () => {
+      try {
+        await fetchConversations();
+      } catch (error) {
+        console.error('Failed to load conversations:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+    
+    setupPushNotifications();
+    loadConversations();
     
     // If we have a current chat, fetch messages
     if (currentChat) {
+      setMessagesLoading(true);
       fetchMessages();
     }
     
     // Listen for new messages from socket
-    if (socket) {
+    if (socket && socket.connected) {
+      console.log('[ChatScreen] Socket is connected, setting up listeners');
+      
       // Join current chat room
-      if (currentChat) {
+      if (currentChat && chatId) {
+        console.log('[ChatScreen] Joining chat:', currentChat);
         socket.emit('joinChat', { chatId });
       }
 
       socket.on('receiveMessage', (data) => {
-        // Add to messages list
-        setMessages(prev => [...prev, {
-          messageId: data.messageId || Math.random().toString(),
-          senderId: data.senderId,
-          receiverId: data.receiverId,
-          message: data.message,
-          messageType: data.messageType || 'text',
-          mediaUrl: data.mediaUrl,
-          timestamp: data.timestamp || new Date().toISOString(),
-          status: data.status || 'received',
-          reactions: []
-        }]);
+        console.log('[ChatScreen] Received message:', data);
+        
+        // Only add to current messages if it's from the current chat partner
+        // OR if it's a confirmation of a message we sent
+        if (data.senderId === currentChat || data.senderId === senderId) {
+          setMessages(prev => [...prev, {
+            messageId: data.messageId || Math.random().toString(),
+            senderId: data.senderId,
+            receiverId: data.receiverId,
+            message: data.message,
+            messageType: data.messageType || 'text',
+            mediaUrl: data.mediaUrl,
+            timestamp: data.timestamp || new Date().toISOString(),
+            status: data.status || 'received',
+            reactions: []
+          }]);
+        }
       });
 
       socket.on('messageSent', (data) => {
-        // Update message status
+        console.log('[ChatScreen] Message sent:', data.messageId);
         setMessages(prev => 
           prev.map(msg => 
             msg.messageId === data.messageId 
@@ -103,7 +153,7 @@ const ChatScreen = ({ navigation }) => {
       });
 
       socket.on('messageRead', (data) => {
-        // Update message read status
+        console.log('[ChatScreen] Message read:', data.messageId);
         setMessages(prev => 
           prev.map(msg => 
             msg.messageId === data.messageId 
@@ -114,6 +164,7 @@ const ChatScreen = ({ navigation }) => {
       });
 
       socket.on('reactionAdded', (data) => {
+        console.log('[ChatScreen] Reaction added:', data);
         setMessages(prev => 
           prev.map(msg => 
             msg.messageId === data.messageId 
@@ -124,6 +175,7 @@ const ChatScreen = ({ navigation }) => {
       });
 
       socket.on('messageDeleted', (data) => {
+        console.log('[ChatScreen] Message deleted:', data.messageId);
         setMessages(prev => 
           prev.map(msg => 
             msg.messageId === data.messageId 
@@ -134,20 +186,60 @@ const ChatScreen = ({ navigation }) => {
       });
 
       socket.on('userTyping', (data) => {
+        console.log('[ChatScreen] User typing:', data.userId);
         setTypingUsers(prev => [...new Set([...prev, data.userId])]);
       });
 
       socket.on('userStoppedTyping', (data) => {
+        console.log('[ChatScreen] User stopped typing:', data.userId);
         setTypingUsers(prev => prev.filter(userId => userId !== data.userId));
       });
 
       socket.on('messageError', (data) => {
+        console.error('[ChatScreen] Message error:', data.error);
         Alert.alert('Error', data.error);
       });
+
+      socket.on('rateLimitError', (data) => {
+        console.warn('[ChatScreen] Rate limit error:', data);
+        setRateLimitWarning(data);
+        Alert.alert(
+          'Message Limit',
+          `${data.error} (Wait ${data.remainingSeconds || 0} seconds)`,
+          [{ text: 'OK', onPress: () => setRateLimitWarning(null) }]
+        );
+      });
+
+      socket.on('userOnline', (data) => {
+        console.log('[ChatScreen] User online:', data.userId);
+        setUserPresence(prev => ({
+          ...prev,
+          [data.userId]: { status: 'online', isOnline: true }
+        }));
+
+        if (data.userId === currentChat) {
+          setChatUserOnline(true);
+        }
+      });
+
+      socket.on('userOffline', (data) => {
+        console.log('[ChatScreen] User offline:', data.userId);
+        setUserPresence(prev => ({
+          ...prev,
+          [data.userId]: { status: 'offline', isOnline: false, lastSeen: data.lastSeen }
+        }));
+
+        if (data.userId === currentChat) {
+          setChatUserOnline(false);
+        }
+      });
+    } else {
+      console.warn('[ChatScreen] Socket not available or not connected');
     }
 
     return () => {
-      if (socket && currentChat) {
+      if (socket && currentChat && chatId) {
+        console.log('[ChatScreen] Leaving chat:', currentChat);
         socket.emit('leaveChat', { chatId });
         socket.off('receiveMessage');
         socket.off('messageSent');
@@ -157,42 +249,309 @@ const ChatScreen = ({ navigation }) => {
         socket.off('userTyping');
         socket.off('userStoppedTyping');
         socket.off('messageError');
+        socket.off('rateLimitError');
+        socket.off('userOnline');
+        socket.off('userOffline');
       }
+      if (chatId) {
+        typingDebounce.cleanup(chatId);
+      }
+      notificationHandler.removeNotificationListeners();
     };
   }, [socket, currentChat]);
 
+  useEffect(() => {
+    if (currentChat) {
+      checkUserPresence(currentChat);
+    }
+  }, [currentChat]);
+
+  useEffect(() => {
+    if (connectionError) {
+      console.warn('[ChatScreen] Connection error:', connectionError);
+    }
+  }, [connectionError]);
+
+  useEffect(() => {
+    const initializeQueue = async () => {
+      try {
+        const queue = await messageQueue.getQueue();
+        setQueuedMessages(queue);
+        
+        unsubscribeQueue.current = messageQueue.subscribe((updatedQueue) => {
+          setQueuedMessages(updatedQueue);
+        });
+
+        const sendQueuedMessage = async (messageData) => {
+          if (socket && socket.connected) {
+            return new Promise((resolve, reject) => {
+              const messageId = `${Date.now()}-${Math.random()}`;
+              
+              socket.once('messageSent', (data) => {
+                resolve(data);
+              });
+
+              socket.emit('sendMessage', {
+                senderId: messageData.senderId,
+                receiverId: messageData.receiverId,
+                message: messageData.message,
+                messageType: messageData.messageType || 'text'
+              });
+
+              setTimeout(reject, 5000);
+            });
+          } else {
+            return api.post('/sendMessage', messageData);
+          }
+        };
+
+        unsubscribeConnectivity.current = await messageQueue.setupConnectivityListener(sendQueuedMessage);
+      } catch (error) {
+        console.error('[ChatScreen] Error initializing queue:', error);
+      }
+    };
+
+    initializeQueue();
+
+    return () => {
+      if (unsubscribeQueue.current) unsubscribeQueue.current();
+      if (unsubscribeConnectivity.current) unsubscribeConnectivity.current();
+    };
+  }, [socket]);
+
   const fetchMessages = async () => {
     try {
-      const response = await api.get(
-        `/messages?senderId=${senderId}&receiverId=${receiverId}`
+      if (!senderId || senderId === 'demo-sender-id' || !receiverId) {
+        console.warn('[ChatScreen] Invalid senderId or receiverId, cannot fetch messages');
+        setMessagesLoading(false);
+        return;
+      }
+      
+      setMessagesLoading(true);
+      setPaginationOffset(0);
+      setHasMoreMessages(true);
+
+      const result = await retryHandler.retry(
+        () => api.get(
+          `/messages?senderId=${senderId}&receiverId=${receiverId}&limit=50&offset=0`
+        ),
+        'Fetch messages'
       );
-      setMessages(response.data || []);
-      setLoading(false);
+
+      if (result.success) {
+        setMessages(result.data.data || []);
+      } else {
+        const errorMsg = retryHandler.getErrorMessage(new Error(result.error));
+        Alert.alert('Failed to Load Messages', errorMsg, [
+          { text: 'Retry', onPress: () => fetchMessages() },
+          { text: 'Cancel', onPress: () => {} }
+        ]);
+      }
+
+      setMessagesLoading(false);
     } catch (error) {
-      console.log('Error fetching messages:', error);
-      setLoading(false);
+      console.error('Error in fetchMessages:', error);
+      setMessagesLoading(false);
+      Alert.alert('Error', 'Failed to load messages. Please try again.');
+    }
+  };
+
+  const onRefreshConversations = async () => {
+    setRefreshing(true);
+    await fetchConversations();
+    setRefreshing(false);
+  };
+
+  const onRefreshMessages = async () => {
+    setRefreshing(true);
+    await fetchMessages();
+    setRefreshing(false);
+  };
+
+  const navigateToProfile = (userId) => {
+    if (!userId) return;
+    navigation.navigate('ProfileDetail', { userId });
+  };
+
+  const fetchMoreMessages = async () => {
+    if (!senderId || senderId === 'demo-sender-id' || !receiverId || !hasMoreMessages || loadingMore) {
+      return;
+    }
+
+    try {
+      setLoadingMore(true);
+      const newOffset = paginationOffset + 50;
+      
+      const result = await retryHandler.retry(
+        () => api.get(
+          `/messages?senderId=${senderId}&receiverId=${receiverId}&limit=50&offset=${newOffset}`
+        ),
+        'Load more messages'
+      );
+
+      if (result.success) {
+        const newMessages = result.data.data || [];
+        if (newMessages.length === 0) {
+          setHasMoreMessages(false);
+        } else {
+          setMessages(prev => [...newMessages, ...prev]);
+          setPaginationOffset(newOffset);
+        }
+      } else {
+        console.warn('[ChatScreen] Failed to load more messages:', result.error);
+      }
+
+      setLoadingMore(false);
+    } catch (error) {
+      console.error('[ChatScreen] Error fetching more messages:', error);
+      setLoadingMore(false);
     }
   };
 
   const fetchConversations = async () => {
     try {
-      const response = await api.get(`/conversations/${senderId}`);
-      setConversations(response.data || []);
+      setLoading(true);
+      setConversationsOffset(0);
+      setHasMoreConversations(true);
+      
+      const result = await retryHandler.retry(
+        () => api.get(`/conversations/${senderId}?limit=20`),
+        'Fetch conversations'
+      );
+
+      if (result.success) {
+        const conversations = result.data.data || [];
+        setConversations(conversations);
+        if (conversations.length < 20) {
+          setHasMoreConversations(false);
+        }
+
+        if (conversations.length > 0) {
+          const userIds = conversations.map(conv => conv.userId);
+          await checkUserPresenceBatch(userIds);
+        }
+      } else {
+        console.warn('[ChatScreen] Failed to fetch conversations:', result.error);
+      }
     } catch (error) {
-      console.log('Error fetching conversations:', error);
+      console.error('[ChatScreen] Error fetching conversations:', error);
+    } finally {
+      setLoading(false);
     }
   };
+
+  const fetchMoreConversations = async () => {
+    if (!hasMoreConversations || loadingMoreConversations) return;
+
+    try {
+      setLoadingMoreConversations(true);
+      const newOffset = conversationsOffset + 20;
+      
+      const result = await retryHandler.retry(
+        () => api.get(`/conversations/${senderId}?limit=20&offset=${newOffset}`),
+        'Load more conversations'
+      );
+
+      if (result.success) {
+        const newConversations = result.data.data || [];
+        if (newConversations.length === 0) {
+          setHasMoreConversations(false);
+        } else {
+          setConversations(prev => [...prev, ...newConversations]);
+          setConversationsOffset(newOffset);
+          
+          if (newConversations.length < 20) {
+            setHasMoreConversations(false);
+          }
+
+          const userIds = newConversations.map(conv => conv.userId);
+          await checkUserPresenceBatch(userIds);
+        }
+      }
+    } catch (error) {
+      console.error('[ChatScreen] Error fetching more conversations:', error);
+    } finally {
+      setLoadingMoreConversations(false);
+    }
+  };
+
+  const checkUserPresenceBatch = async (userIds) => {
+    try {
+      const response = await api.post('/user-presence-batch', { userIds });
+      if (response.data && response.data.presences) {
+        const presenceMap = {};
+        response.data.presences.forEach(p => {
+          presenceMap[p.userId] = {
+            status: p.status,
+            isOnline: p.isOnline,
+            lastSeen: p.lastSeen
+          };
+        });
+        setUserPresence(presenceMap);
+      }
+    } catch (error) {
+      console.error('Error checking user presence batch:', error);
+    }
+  };
+
+  const checkUserPresence = async (userId) => {
+    try {
+      const response = await api.get(`/user-presence/${userId}`);
+      if (response.data) {
+        setUserPresence(prev => ({
+          ...prev,
+          [userId]: {
+            status: response.data.status,
+            isOnline: response.data.isOnline,
+            lastSeen: response.data.lastSeen
+          }
+        }));
+
+        if (userId === currentChat) {
+          setChatUserOnline(response.data.isOnline);
+        }
+      }
+    } catch (error) {
+      console.error('Error checking user presence:', error);
+    }
+  };
+
+  const checkRateLimitStatus = async (userId) => {
+    try {
+      const response = await api.get(`/rate-limit-status/${userId}`);
+      if (response.data) {
+        setRateLimitStatus(response.data);
+        console.log('[ChatScreen] Rate limit status:', response.data);
+      }
+    } catch (error) {
+      console.error('Error checking rate limit status:', error);
+    }
+  };
+
+  useEffect(() => {
+    if (senderId) {
+      checkRateLimitStatus(senderId);
+      const interval = setInterval(() => {
+        checkRateLimitStatus(senderId);
+      }, 5000);
+      return () => clearInterval(interval);
+    }
+  }, [senderId]);
 
   const handleTyping = (text) => {
     setInputText(text);
     
-    if (socket && currentChat) {
-      if (text && !isTyping) {
-        setIsTyping(true);
-        socket.emit('typingStart', { chatId, userId: senderId });
-      } else if (!text && isTyping) {
-        setIsTyping(false);
-        socket.emit('typingStop', { chatId, userId: senderId });
+    if (socket && currentChat && chatId) {
+      if (text && text.trim()) {
+        typingDebounce.startTyping(chatId, senderId, () => {
+          socket.emit('typingStart', { chatId, userId: senderId });
+          setIsTyping(true);
+        });
+      } else if (!text || !text.trim()) {
+        typingDebounce.stopTyping(chatId, senderId, () => {
+          socket.emit('typingStop', { chatId, userId: senderId });
+          setIsTyping(false);
+        });
       }
     }
   };
@@ -200,50 +559,70 @@ const ChatScreen = ({ navigation }) => {
   const sendMessage = async () => {
     if (!inputText.trim() || !currentChat) return;
 
+    // Validate message data
+    const validation = messageValidator.validateMessageData(senderId, receiverId, inputText);
+    if (!validation.isValid) {
+      Alert.alert('Validation Error', validation.error);
+      return;
+    }
+
+    const messageContent = validation.data.message;
+    
     const newMessage = {
       messageId: Math.random().toString(),
       senderId,
       receiverId,
-      message: inputText,
+      message: messageContent,
       messageType: 'text',
       timestamp: new Date().toISOString(),
-      status: 'sending',
+      status: isOnline ? 'sending' : 'pending',
       reactions: []
     };
 
-    // Add message to local state immediately
     setMessages(prev => [...prev, newMessage]);
     setInputText('');
     
-    // Stop typing indicator
     if (isTyping) {
+      typingDebounce.resetTyping(chatId);
       setIsTyping(false);
-      if (socket) {
+      if (socket && chatId) {
         socket.emit('typingStop', { chatId, userId: senderId });
       }
     }
 
     try {
-      if (socket) {
-        // Send via socket for real-time delivery
+      if (isOnline && socket && socket.connected) {
+        console.log('[ChatScreen] Sending message via socket:', { senderId, receiverId, message: messageContent });
         socket.emit('sendMessage', {
           senderId,
           receiverId,
-          message: inputText,
+          message: messageContent,
           messageType: 'text'
         });
       } else {
-        // Fallback to REST API
-        await api.post('/sendMessage', {
+        console.log('[ChatScreen] Offline or socket disconnected, adding to queue');
+        await messageQueue.addMessage({
           senderId,
           receiverId,
-          message: inputText,
+          message: messageContent,
           messageType: 'text'
         });
+        
+        setMessages(prev =>
+          prev.map(msg =>
+            msg.messageId === newMessage.messageId
+              ? { ...msg, status: 'pending', queued: true }
+              : msg
+          )
+        );
+
+        const statusText = isOnline ? 'Waiting for connection...' : 'Message will be sent when you\'re back online';
+        console.log('[ChatScreen]', statusText);
       }
     } catch (error) {
-      console.log('Error sending message:', error);
-      // Update message status to failed
+      console.error('[ChatScreen] Error sending message:', error);
+      const errorMsg = retryHandler.getErrorMessage(error);
+      
       setMessages(prev => 
         prev.map(msg => 
           msg.messageId === newMessage.messageId 
@@ -251,7 +630,19 @@ const ChatScreen = ({ navigation }) => {
             : msg
         )
       );
-      Alert.alert('Error', 'Failed to send message');
+      
+      Alert.alert('Failed to Send Message', errorMsg, [
+        {
+          text: 'Retry',
+          onPress: () => {
+            setMessages(prev => 
+              prev.filter(msg => msg.messageId !== newMessage.messageId)
+            );
+            setInputText(messageContent);
+          }
+        },
+        { text: 'Dismiss', onPress: () => {} }
+      ]);
     }
   };
 
@@ -287,6 +678,144 @@ const ChatScreen = ({ navigation }) => {
     );
   };
 
+  const handlePickImage = async () => {
+    try {
+      setShowMediaOptions(false);
+      const result = await mediaHandler.pickImage();
+      
+      if (!result.success) {
+        Alert.alert('Error', result.error);
+        return;
+      }
+
+      setSelectedMedia(result.image);
+    } catch (error) {
+      console.error('[ChatScreen] Error picking image:', error);
+      Alert.alert('Error', 'Failed to pick image');
+    }
+  };
+
+  const handleSendMedia = async () => {
+    if (!selectedMedia || !currentChat) {
+      Alert.alert('Error', 'No media selected or no chat selected');
+      return;
+    }
+
+    setMediaUploading(true);
+    try {
+      const uploadResult = await mediaHandler.uploadMedia(selectedMedia.uri);
+      
+      if (!uploadResult.success) {
+        Alert.alert('Upload Error', uploadResult.error);
+        setMediaUploading(false);
+        return;
+      }
+
+      const mediaMessage = {
+        messageId: Math.random().toString(),
+        senderId,
+        receiverId: currentChat,
+        message: `[Image: ${selectedMedia.name}]`,
+        messageType: 'image',
+        mediaUrl: uploadResult.mediaUrl,
+        timestamp: new Date().toISOString(),
+        status: isOnline ? 'sending' : 'pending',
+        reactions: []
+      };
+
+      setMessages(prev => [...prev, mediaMessage]);
+      setSelectedMedia(null);
+
+      if (isOnline && socket && socket.connected) {
+        console.log('[ChatScreen] Sending media message via socket');
+        socket.emit('sendMessage', {
+          senderId,
+          receiverId: currentChat,
+          message: `[Image: ${selectedMedia.name}]`,
+          messageType: 'image',
+          mediaUrl: uploadResult.mediaUrl
+        });
+      } else {
+        console.log('[ChatScreen] Offline, adding media message to queue');
+        await messageQueue.addMessage({
+          senderId,
+          receiverId: currentChat,
+          message: `[Image: ${selectedMedia.name}]`,
+          messageType: 'image',
+          mediaUrl: uploadResult.mediaUrl
+        });
+      }
+    } catch (error) {
+      console.error('[ChatScreen] Error sending media:', error);
+      Alert.alert('Error', 'Failed to send media');
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const handleSearchMessages = async (query) => {
+    setSearchQuery(query);
+
+    if (!query.trim()) {
+      setSearchResults([]);
+      return;
+    }
+
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+
+    searchTimeoutRef.current = setTimeout(async () => {
+      try {
+        setSearching(true);
+        const result = await messageSearch.searchMessages(
+          senderId,
+          query,
+          currentChat,
+          20,
+          0
+        );
+
+        if (result.success) {
+          setSearchResults(result.messages);
+          setSearchOffset(0);
+          console.log('[ChatScreen] Search results:', result.messages.length);
+        } else {
+          Alert.alert('Search Error', result.error);
+        }
+      } catch (error) {
+        console.error('[ChatScreen] Search error:', error);
+        Alert.alert('Error', 'Failed to search messages');
+      } finally {
+        setSearching(false);
+      }
+    }, 300);
+  };
+
+  const handleLoadMoreSearchResults = async () => {
+    if (!searchQuery.trim()) return;
+
+    try {
+      setSearching(true);
+      const result = await messageSearch.searchMessages(
+        senderId,
+        searchQuery,
+        currentChat,
+        20,
+        searchOffset + 20
+      );
+
+      if (result.success) {
+        setSearchResults(prev => [...prev, ...result.messages]);
+        setSearchOffset(prev => prev + 20);
+      }
+    } catch (error) {
+      console.error('[ChatScreen] Load more search error:', error);
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const openReactions = (message) => {
     setSelectedMessage(message);
     setShowReactions(true);
@@ -301,10 +830,11 @@ const ChatScreen = ({ navigation }) => {
 
   const getStatusIcon = (status) => {
     switch (status) {
+      case 'pending': return 'schedule';
       case 'sending': return 'schedule';
       case 'sent': return 'done';
       case 'delivered': return 'done-all';
-      case 'seen': return 'done-all';
+      case 'seen': return isPremium ? 'done-all' : 'done'; // Read receipt only for premium
       case 'failed': return 'error';
       default: return 'done';
     }
@@ -312,17 +842,18 @@ const ChatScreen = ({ navigation }) => {
 
   const getStatusColor = (status) => {
     switch (status) {
+      case 'pending': return '#FF9800';
       case 'sending': return '#999';
       case 'sent': return '#999';
       case 'delivered': return '#666';
-      case 'seen': return '#4CAF50';
+      case 'seen': return isPremium ? '#4CAF50' : '#999'; // Green only for premium
       case 'failed': return '#f44336';
       default: return '#999';
     }
   };
   const renderMessage = ({ item }) => {
     const isOwnMessage = item.senderId === senderId;
-    const isDeleted = item.deletedFor?.includes(senderId);
+    const isDeleted = item.deletedFor?.some(d => d.userId === senderId || d === senderId);
     
     // Mark as read when receiver views the message
     if (!isOwnMessage && !item.isRead) {
@@ -425,7 +956,10 @@ const ChatScreen = ({ navigation }) => {
           setShowOptions(false);
         }}
       >
-        <View style={styles.conversationAvatar}>
+        <TouchableOpacity 
+          style={styles.conversationAvatar}
+          onPress={() => navigateToProfile(item.userId)}
+        >
           {item.user?.imageUrls?.[0] ? (
             <Image 
               source={{ uri: item.user.imageUrls[0] }} 
@@ -438,7 +972,7 @@ const ChatScreen = ({ navigation }) => {
               </Text>
             </View>
           )}
-        </View>
+        </TouchableOpacity>
         
         <View style={styles.conversationContent}>
           <View style={styles.conversationHeader}>
@@ -465,33 +999,135 @@ const ChatScreen = ({ navigation }) => {
     );
   };
 
-  if (loading) {
-    return (
-      <View style={styles.container}>
-        <Text>Loading messages...</Text>
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerContent}>
-          <Text style={styles.headerTitle}>
-            {currentChat ? 'Chat' : 'Messages'}
-          </Text>
-          {currentChat && (
-            <TouchableOpacity onPress={() => setCurrentChat(null)}>
-              <Icon name="arrow-back" size={24} color="white" />
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity 
+            onPress={() => currentChat && navigateToProfile(currentChat)}
+            style={styles.headerTitleContainer}
+            disabled={!currentChat}
+          >
+            <Text style={styles.headerTitle}>
+              {currentChat ? (conversations.find(c => c.userId === currentChat)?.user?.firstName || route.params?.receiverName || 'Chat') : 'Messages'}
+            </Text>
+          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            {currentChat && (
+              <TouchableOpacity onPress={() => setShowSearch(!showSearch)} style={styles.headerButton}>
+                <Icon name="search" size={24} color="white" />
+              </TouchableOpacity>
+            )}
+            {currentChat && (
+              <TouchableOpacity onPress={() => setCurrentChat(null)} style={styles.headerButton}>
+                <Icon name="arrow-back" size={24} color="white" />
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
         
         {currentChat && (
-          <Text style={styles.headerSubtitle}>Online</Text>
+          <View style={styles.onlineStatusContainer}>
+            <View style={[
+              styles.onlineIndicator, 
+              chatUserOnline && styles.onlineIndicatorActive
+            ]} />
+            <Text style={styles.headerSubtitle}>
+              {chatUserOnline ? 'Online' : userPresence[currentChat]?.lastSeen 
+                ? `Last seen ${new Date(userPresence[currentChat].lastSeen).toLocaleTimeString()}`
+                : 'Offline'
+              }
+            </Text>
+          </View>
+        )}
+
+        {/* Search Bar */}
+        {currentChat && showSearch && (
+          <View style={styles.messageSearchContainer}>
+            <View style={styles.messageSearchInput}>
+              <Icon name="search" size={18} color="#999" />
+              <TextInput
+                style={styles.searchInputField}
+                placeholder="Search messages..."
+                value={searchQuery}
+                onChangeText={handleSearchMessages}
+                returnKeyType="search"
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity onPress={() => {
+                  setSearchQuery('');
+                  setSearchResults([]);
+                }}>
+                  <Icon name="close" size={18} color="#999" />
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
         )}
       </View>
+
+      {/* Connection Error Banner */}
+      {connectionError && (
+        <View style={styles.connectionErrorBanner}>
+          <View style={styles.connectionErrorContent}>
+            <Icon name="warning" size={18} color="#fff" />
+            <Text style={styles.connectionErrorText}>{connectionError}</Text>
+            {connectionError.includes('Unable to establish') && (
+              <TouchableOpacity onPress={reconnect} style={styles.reconnectButton}>
+                <Text style={styles.reconnectButtonText}>Retry</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* Search Results Modal */}
+      {currentChat && showSearch && searchResults.length > 0 && (
+        <Modal
+          animationType="slide"
+          transparent={false}
+          visible={showSearch && searchResults.length > 0}
+          onRequestClose={() => setShowSearch(false)}
+        >
+          <View style={styles.searchResultsContainer}>
+            <View style={styles.searchResultsHeader}>
+              <Text style={styles.searchResultsTitle}>
+                Search Results ({searchResults.length})
+              </Text>
+              <TouchableOpacity onPress={() => {
+                setShowSearch(false);
+                setSearchQuery('');
+                setSearchResults([]);
+              }}>
+                <Icon name="close" size={24} color="#333" />
+              </TouchableOpacity>
+            </View>
+            
+            <FlatList
+              data={searchResults}
+              renderItem={({ item }) => (
+                <View style={styles.searchResultItem}>
+                  <View style={styles.searchResultContent}>
+                    <Text style={styles.searchResultTime}>
+                      {new Date(item.timestamp).toLocaleString()}
+                    </Text>
+                    <Text style={styles.searchResultMessage} numberOfLines={3}>
+                      {item.message}
+                    </Text>
+                  </View>
+                </View>
+              )}
+              keyExtractor={(item) => item._id || item.messageId}
+              onEndReached={handleLoadMoreSearchResults}
+              onEndReachedThreshold={0.3}
+              ListFooterComponent={
+                searching && <ActivityIndicator size="small" color="#ff6b9d" style={{marginVertical: 10}} />
+              }
+            />
+          </View>
+        </Modal>
+      )}
 
       {/* Conversations List */}
       {!currentChat && (
@@ -506,16 +1142,45 @@ const ChatScreen = ({ navigation }) => {
             />
           </View>
           
-          <FlatList
-            data={conversations.filter(conv => 
-              conv.user?.firstName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-              conv.user?.lastName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-              conv.lastMessage?.message?.toLowerCase().includes(searchQuery.toLowerCase())
-            )}
-            renderItem={renderConversation}
-            keyExtractor={(item) => item.userId}
-            style={styles.conversationsList}
-          />
+          {loading ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#ff6b9d" />
+              <Text style={styles.loadingText}>Loading conversations...</Text>
+            </View>
+          ) : conversations.length > 0 ? (
+            <FlatList
+              data={conversations.filter(conv => 
+                conv.user?.firstName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                conv.user?.lastName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                conv.lastMessage?.message?.toLowerCase().includes(searchQuery.toLowerCase())
+              )}
+              renderItem={renderConversation}
+              keyExtractor={(item) => item.userId}
+              style={styles.conversationsList}
+              onEndReached={fetchMoreConversations}
+              onEndReachedThreshold={0.5}
+              ListFooterComponent={
+                loadingMoreConversations && (
+                  <View style={styles.loadingMoreContainer}>
+                    <ActivityIndicator size="small" color="#ff6b9d" />
+                  </View>
+                )
+              }
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefreshConversations}
+                  colors={['#ff6b9d']}
+                  tintColor="#ff6b9d"
+                />
+              }
+            />
+          ) : (
+            <View style={styles.emptyContainer}>
+              <Text style={styles.emptyText}>No conversations yet</Text>
+              <Text style={styles.emptySubtext}>Start matching and chat with people!</Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -529,14 +1194,55 @@ const ChatScreen = ({ navigation }) => {
             <Text style={styles.subscriptionButtonText}>Upgrade to Premium</Text>
           </TouchableOpacity>
           
-          <FlatList
-            ref={flatListRef}
-            data={messages}
-            renderItem={renderMessage}
-            keyExtractor={(item) => item.messageId}
-            style={styles.messagesList}
-            onContentSizeChange={() => flatListRef.current?.scrollToEnd()}
-          />
+          {messagesLoading ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#ff6b9d" />
+              <Text style={styles.loadingText}>Loading messages...</Text>
+            </View>
+          ) : (
+            <FlatList
+              ref={flatListRef}
+              data={messages}
+              renderItem={renderMessage}
+              keyExtractor={(item) => item.messageId}
+              style={styles.messagesList}
+              onContentSizeChange={() => flatListRef.current?.scrollToEnd()}
+              inverted={false}
+              onStartReached={() => {
+                if (hasMoreMessages && !loadingMore) {
+                  console.log('[ChatScreen] Loading more messages');
+                  fetchMoreMessages();
+                }
+              }}
+              onStartReachedThreshold={0.5}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefreshMessages}
+                  colors={['#ff6b9d']}
+                  tintColor="#ff6b9d"
+                />
+              }
+              ListHeaderComponent={
+                loadingMore ? (
+                  <View style={styles.loadingMoreContainer}>
+                    <ActivityIndicator size="small" color="#ff6b9d" />
+                    <Text style={styles.loadingMoreText}>Loading older messages...</Text>
+                  </View>
+                ) : !hasMoreMessages && messages.length > 0 ? (
+                  <View style={styles.noMoreMessages}>
+                    <Text style={styles.noMoreMessagesText}>No older messages</Text>
+                  </View>
+                ) : null
+              }
+              ListEmptyComponent={
+                <View style={styles.emptyContainer}>
+                  <Text style={styles.emptyText}>No messages yet</Text>
+                  <Text style={styles.emptySubtext}>Start a conversation!</Text>
+                </View>
+              }
+            />
+          )}
           
           {/* Typing indicator */}
           {typingUsers.length > 0 && (
@@ -544,6 +1250,36 @@ const ChatScreen = ({ navigation }) => {
               <Text style={styles.typingText}>
                 {typingUsers.length === 1 ? 'Someone is typing...' : 'Multiple people typing...'}
               </Text>
+            </View>
+          )}
+
+          {/* Media Preview */}
+          {selectedMedia && (
+            <View style={styles.mediaPreview}>
+              <Image
+                source={{ uri: selectedMedia.uri }}
+                style={styles.previewImage}
+              />
+              <View style={styles.mediaPreviewInfo}>
+                <Text style={styles.previewFileName} numberOfLines={1}>
+                  {selectedMedia.name}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setSelectedMedia(null)}
+                  style={styles.removeMediaButton}
+                >
+                  <Icon name="close" size={20} color="#FF6B6B" />
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity
+                onPress={handleSendMedia}
+                disabled={mediaUploading}
+                style={[styles.sendMediaButton, mediaUploading && styles.sendMediaButtonDisabled]}
+              >
+                <Text style={styles.sendMediaButtonText}>
+                  {mediaUploading ? 'Uploading...' : 'Send Image'}
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
           
@@ -563,9 +1299,19 @@ const ChatScreen = ({ navigation }) => {
               maxLength={1000}
             />
             <TouchableOpacity 
-              style={[styles.sendButton, !inputText.trim() && styles.sendButtonDisabled]} 
+              style={styles.mediaButton}
+              onPress={handlePickImage}
+              disabled={mediaUploading}
+            >
+              <Icon name="image" size={20} color="#007AFF" />
+            </TouchableOpacity>
+            <TouchableOpacity 
+              style={[
+                styles.sendButton, 
+                (!inputText.trim() || (rateLimitStatus && rateLimitStatus.status === 'blocked')) && styles.sendButtonDisabled
+              ]} 
               onPress={sendMessage}
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() || (rateLimitStatus && rateLimitStatus.status === 'blocked')}
             >
               <Icon name="send" size={20} color="white" />
             </TouchableOpacity>
@@ -664,6 +1410,34 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#fff',
   },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingBottom: 50,
+  },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 16,
+    color: '#666',
+  },
+  emptyContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 30,
+  },
+  emptyText: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+  },
+  emptySubtext: {
+    fontSize: 14,
+    color: '#999',
+    textAlign: 'center',
+  },
   header: {
     backgroundColor: '#ff6b9d',
     padding: 15,
@@ -679,13 +1453,33 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: 'white',
     textAlign: 'center',
+  },
+  headerTitleContainer: {
     flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerSubtitle: {
     fontSize: 14,
     color: '#e0e0e0',
     textAlign: 'center',
     marginTop: 5,
+  },
+  onlineStatusContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 5,
+  },
+  onlineIndicator: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#ccc',
+    marginRight: 6,
+  },
+  onlineIndicatorActive: {
+    backgroundColor: '#4CAF50',
   },
   
   // Conversations Styles
@@ -833,6 +1627,49 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 8,
   },
+  mediaPreview: {
+    backgroundColor: '#f9f9f9',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    padding: 12,
+  },
+  previewImage: {
+    width: '100%',
+    height: 150,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  mediaPreviewInfo: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  previewFileName: {
+    flex: 1,
+    fontSize: 13,
+    color: '#333',
+    fontWeight: '500',
+  },
+  removeMediaButton: {
+    padding: 4,
+  },
+  sendMediaButton: {
+    backgroundColor: '#007AFF',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  sendMediaButtonDisabled: {
+    backgroundColor: '#CCCCCC',
+  },
+  sendMediaButtonText: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
+  },
   messageText: {
     fontSize: 16,
     lineHeight: 20,
@@ -939,6 +1776,15 @@ const styles = StyleSheet.create({
   sendButtonDisabled: {
     backgroundColor: '#cccccc',
   },
+  mediaButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 8,
+    backgroundColor: '#f0f0f0',
+  },
   
   // Subscription Button
   subscriptionButton: {
@@ -1035,6 +1881,131 @@ const styles = StyleSheet.create({
   },
   dangerText: {
     color: '#f44336',
+  },
+  headerButton: {
+    padding: 8,
+    marginLeft: 8,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  messageSearchContainer: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#f9f9f9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  messageSearchInput: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'white',
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  searchInputField: {
+    flex: 1,
+    paddingHorizontal: 8,
+    fontSize: 14,
+    color: '#333',
+  },
+  searchResultsContainer: {
+    flex: 1,
+    backgroundColor: 'white',
+    paddingTop: 50,
+  },
+  searchResultsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  searchResultsTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+  },
+  searchResultItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  searchResultContent: {
+    flex: 1,
+  },
+  searchResultTime: {
+    fontSize: 12,
+    color: '#999',
+    marginBottom: 4,
+  },
+  searchResultMessage: {
+    fontSize: 14,
+    color: '#333',
+    lineHeight: 18,
+  },
+  loadingMoreContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    backgroundColor: '#f9f9f9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  loadingMoreText: {
+    fontSize: 12,
+    color: '#999',
+    marginLeft: 8,
+  },
+  noMoreMessages: {
+    alignItems: 'center',
+    paddingVertical: 12,
+    backgroundColor: '#f9f9f9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  noMoreMessagesText: {
+    fontSize: 12,
+    color: '#999',
+    fontStyle: 'italic',
+  },
+  connectionErrorBanner: {
+    backgroundColor: '#ff6b9d',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#ff4081',
+  },
+  connectionErrorContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  connectionErrorText: {
+    flex: 1,
+    fontSize: 13,
+    color: 'white',
+    marginLeft: 10,
+  },
+  reconnectButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.3)',
+    borderRadius: 4,
+    marginLeft: 10,
+  },
+  reconnectButtonText: {
+    color: 'white',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
 
