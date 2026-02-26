@@ -2,11 +2,10 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import config from '../config/config';
 
-// Load environment variables
-// For Android devices, use the machine IP instead of localhost
-const BASE_URL = process.env.BASE_URL || 
-  (Platform.OS === 'android' ? 'http://192.168.1.2:9000' : 'http://localhost:9000');
+// Use BASE_URL from config
+const BASE_URL = config.API.BASE_URL;
 
 const api = axios.create({
   baseURL: BASE_URL,

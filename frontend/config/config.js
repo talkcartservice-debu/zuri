@@ -5,6 +5,10 @@ const getBackendURL = () => {
   if (Platform.OS === 'android') {
     return 'http://192.168.1.2:9000';
   }
+  // For web production on Vercel
+  if (Platform.OS === 'web' && !__DEV__) {
+    return window.location.origin;
+  }
   return process.env.BASE_URL || 'http://localhost:9000';
 };
 
