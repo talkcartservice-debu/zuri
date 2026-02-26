@@ -27,6 +27,30 @@ try {
   console.error('Error loading screens:', error);
 }
 
+const linking = {
+  prefixes: ['https://vetora.vercel.app', 'https://vetora-brgh5yok5-talkcartservice-debus-projects.vercel.app', 'http://localhost:19006', 'vetora://'],
+  config: {
+    screens: {
+      Login: 'auth/login',
+      Register: 'auth/register',
+      Main: {
+        initialRouteName: 'Home',
+        screens: {
+          Home: 'home',
+          Matches: 'matches',
+          Chat: 'chat',
+          Profile: 'profile',
+        }
+      },
+      Subscription: 'subscription',
+      Payment: 'payment',
+      ProfileDetail: 'profile/:userId',
+      DiscoverySettings: 'settings/discovery',
+      ChatDetail: 'chat/:conversationId',
+    },
+  },
+};
+
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
@@ -108,6 +132,7 @@ function AppContent() {
 
   return (
     <NavigationContainer
+      linking={linking}
       onReady={() => console.log('[Navigation] Container ready')}
       onStateChange={(state) => console.log('[Navigation] State changed')}
     >
